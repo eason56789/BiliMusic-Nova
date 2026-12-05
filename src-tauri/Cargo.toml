@@ -1,0 +1,53 @@
+[package]
+name = "bilimusic"
+version = "2.0.0-alpha.0"
+edition = "2021"
+
+[lib]
+name = "bilimusic_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 网络与加密(五平台 API 客户端)
+reqwest = { version = "0.12", features = ["native-tls", "stream", "multipart", "json"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+aes = "0.8"
+cbc = "0.1"
+ecb = "0.1"
+# cipher 0.4 无默认 feature;encrypt_padded_vec_mut 需要 alloc + block-padding(feature 加法性,
+# 开启后同一 cipher 实例供 cbc/ecb/des 使用)
+cipher = { version = "0.4", features = ["alloc", "block-padding"] }
+des = "0.8"
+md-5 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+num-bigint = "0.4"
+# 汽水音乐 ticket-guard 授权协议:P-256 密钥对 + PKCS#10 CSR(DER 手工拼装)+ SHA-256 签名
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+sha2 = "0.10"
+# QRC 歌词 zlib 解压(TS inflateSync/inflateRawSync)
+flate2 = "1"
+# Win11 Mica/Win10 Acrylic 背景材质
+window-vibrancy = "0.6"
+# 单实例:重复启动聚焦已有窗口(防双实例写坏 library.json)
+tauri-plugin-single-instance = "2"
+# 目录选择对话框
+tauri-plugin-dialog = "2"
+# 托盘
+# (tauri 内置 tray-icon feature)
+# 登录凭据加密存储(Electron safeStorage → Windows 凭据管理器)
+# windows-native 必须显式开启:否则 keyring 在 Windows 上会退化为进程内 mock(不持久)
+keyring = { version = "3", features = ["windows-native"] }
+# 二维码渲染(qrcode 默认带 svg/pic;只留 image 后端)
+qrcode = { version = "0.14", default-features = false, features = ["image"] }
+# PNG 编码(二维码 data URL 输出;只开 png,避免默认全格式拉一堆解码器)
+image = { version = "0.25", default-features = false, features = ["png"] }
+# WASAPI 系统回环录音(听歌识别:替代 Electron desktopCapturer 的系统音频采集)
+wasapi = "0.19"

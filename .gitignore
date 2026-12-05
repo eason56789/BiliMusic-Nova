@@ -1,0 +1,28 @@
+node_modules/
+out/
+dist/
+release*/
+tests/.out/
+tests/*.png
+probe/
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+# 历史误建文件(文件名含反引号),永不入库
+[{]`r`n
+
+# CLI 本地配置
+.zcode/
+release2/
+.video_agent/
+
+# Tauri/Rust 构建产物
+src-tauri/target/
+
+# 临时调试脚本与本地笔记(不入库)
+.w/
+.v2c/
+docs/release-notes-rewrite.md
+scripts/rewrite-release-notes.mjs
+src-tauri/target-release/

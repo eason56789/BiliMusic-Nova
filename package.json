@@ -1,0 +1,44 @@
+{
+  "name": "bilimusic-nova",
+  "productName": "BiliMusic",
+  "version": "2.0.0-alpha.0",
+  "description": "BiliMusic Nova — Rust/Tauri 架构的五平台音乐播放器(B站/网易云/QQ/酷狗/汽水)",
+  "author": "BiliMusic",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "tauri": "tauri",
+    "typecheck": "tsc --noEmit -p tsconfig.web.json",
+    "dev:tauri": "tauri dev --config src-tauri/tauri.dev.conf.json",
+    "build:tauri": "tauri build",
+    "bundle:win": "tauri build --bundles nsis"
+  },
+  "dependencies": {
+    "@chenglou/pretext": "^1.0.0",
+    "@paper-design/shaders-react": "^0.0.80",
+    "@tailwindcss/vite": "^4.3.3",
+    "@tauri-apps/api": "^2.9.0",
+    "framer-motion": "^13.5.1",
+    "lucide-react": "^1.66.0",
+    "pixi.js": "^8.22.0",
+    "tailwindcss": "^4.3.3",
+    "three": "^0.185.1",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@fluentui/react-components": "^9.0.0",
+    "@fluentui/react-icons": "^2.0.270",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "@tauri-apps/cli": "^2.9.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
