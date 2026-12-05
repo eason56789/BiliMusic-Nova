@@ -77,11 +77,12 @@
 - [x] qishui:7 命令（Rust 重实现 3.5k 行;CSR/DER/ECDSA 签名被真实服务接受;搜索/歌单/艺人/feed 真机通过）
 - [x] playlist:importByLink（23 个 URL 对拍字节一致,含 6 种短链 + 4 种拒绝用例）
 - [x] library:syncPlaylist（computeSyncPlan 12 用例对拍一致,保留手动加入歌曲）
-- [x] auth B站：QR 真机出码(3.7KB PNG)+轮询/CookieLogin/Logout;WebLogin 待内嵌窗(P4 尾)
+- [x] auth B站：QR 真机出码(3.7KB PNG)+轮询/CookieLogin/Logout;**WebLogin 内嵌窗已实装**
 - [x] auth 网易：QR 真机出码 + 验证码/密码登录链路(真机 -462/405 证明加密与会话接通);风控验证窗待接
-- [x] auth QQ：Logout 已实装;WebLogin/ptlogin QR 链待内嵌窗(P5)
+- [x] auth QQ：Logout 已实装;**WebLogin 内嵌窗已实装**(QQ互联/微信 OAuth 二选一,判据 qm_keyst)
 - [x] auth 酷狗：QR 真机出码 + Bs 签名逐字节对拍 + 设备 mid 管理 + Logout
-- [ ] 登录窗 cookie 采集（webview2-com CookieManager;当前扫码已可用,内嵌窗为 P5）
+- [x] 登录窗 cookie 采集（webview2-com `ICoreWebView2CookieManager`,含 HttpOnly;
+  bili/netease/qq 三通道 + 网易云 -462 风控验证窗全部接通,见 `src/weblogin.rs`）
 - [ ] 登出清除站点数据
 
 ## P4 窗口/系统集成
@@ -112,7 +113,8 @@
 - [x] token 存 keyring;未配置时给出与 TS 相同的引导文案
 - [x] 汽水 Rust 重实现（32 测试,7 项真机:搜索30条/45个场景/艺人1735首/游标分页不重复/QR 出码/CSR 被接受）
 - [ ] parity 全清单勾完 + CDP 回归（歌手页/百科/动效/悬浮词/五平台播放）
-- [ ] NSIS 安装包（tauri bundler）+ v2.0.0-alpha release
+- [x] NSIS 安装包（tauri bundler,9.84 MiB）+ v2.0.0-alpha.1 release
+  ⚠️ 必须用 `tauri build`;`cargo build --release` 的裸二进制指向 devUrl 打不开页面
 - [ ] 移除 Electron 残留（src/main、src/preload、electron 依赖、旧构建配置）
 
 ## 渲染层适配点（最小集）
@@ -126,3 +128,35 @@
 - [d] appVersion.electron 字段 → 返回引擎标识 "tauri"
 - [d] 登录分区（persist:bili-login 等）→ WebView2 单 UDF + cookie 管理器定向清除
 - [d] macOS vibrancy 保持可编译，不承诺实测（本机 Windows）
+
+## 本轮修复（v2.0.0-alpha.1）
+
+用户反馈「哔哩哔哩无法搜索、网易云搜不了、很多功能与原版有差异」的逐项结论：
+
+- [x] **api:biliSearch 返回值形状** — 曾被包成 `{ok,data}`,但 `DesktopApi` 声明
+  `Promise<Song[]>`;渲染层 `.filter()` 对对象调用直接抛异常 → 改回裸数组
+- [x] **tsconfig.node.json 缺失** — 根 tsconfig 仍引用它,导致 `tauri build`
+  的前端打包 500(源码无法构建)→ 已补回
+- [x] **网易云 -462 静默吞掉** — 服务端风控原先被转成 `{songs:[],total:0}`,
+  用户只看到「无结果」→ 改为明确报错(46ms 返回,不阻塞)。
+  验证窗只用于登录流程(与 Electron 原版一致),**不进搜索路径**
+- [x] **18 个 P0 桩全部实装** — songDetail(`src/song_detail.rs` 逐字段复刻)、
+  pages:get、backupCreate/restoreBackup(`src/backup.rs`,zip 与旧版互通)、
+  搜索类、播放上报、快捷方式伪装
+- [x] **内嵌网页登录** — `src/weblogin.rs`,WebView2 CookieManager 采 HttpOnly
+  cookie(SESSDATA / MUSIC_U / qm_keyst 都是 HttpOnly,`document.cookie` 读不到)
+
+### 验收
+
+- Rust 测试 285 通过 / 0 失败 / 8 ignored(需外网的诊断探针)
+- `tsc --noEmit` 零错误
+- 全 API 冒烟(75 方法):0 个 stub、0 处抛异常
+  剩余 ok:false 均为真实状态(风控 / 未登录 / 歌单失效)
+- 发布版启动截图确认界面完整渲染,日志无 panic
+
+### 踩过的坑(供后续参考)
+
+- 在 async 命令里调 `tauri::async_runtime::block_on` → `runtime within runtime` panic。
+  同步命令(Tauri 放线程池)+ 独立阻塞线程跑登录轮询是正确形态。
+- `with_webview` 闭包在 UI 线程执行,而 `GetCookies` 回调也由 UI 线程派发,
+  闭包内阻塞等待必然死锁 → 闭包只发请求,在闭包外轮询共享缓冲。
