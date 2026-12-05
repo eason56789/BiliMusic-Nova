@@ -7,18 +7,14 @@
 //! ipcRenderer.invoke 的第 2..n 个参数,按原顺序);需要 `AppHandle` 的命令由 Tauri 注入,
 //! 渲染层仍只传 `{ args: positional }`。未取到的参数在实现阶段按需 `serde_json::from_value` 解析。
 //!
-//! P0 行为:除标注"P0 实装"的 12 个命令外,其余一律返回
-//! `Err("P0 stub: <原 Electron channel> 未实现")`,不 panic(消息保留原 channel 名便于 grep)。
+//! 全部命令均已实装(曾经的 18 个 P0 stub 已按 Electron 原实现逐条复刻补齐,
+//! 原桩函数 `stub()` 因此不再需要,已移除)。
 //!
-//! 安全红线:绝不写 library.json;不创建托盘/悬浮窗/登录窗;不发任何网络请求。
+//! 返回值形状必须逐个对齐 `DesktopApi`:大部分命令是 `{ok,data}` / `{ok:false,error}`,
+//! 但 `biliSearch` / `pagesGet` / `library:get` 等是裸值——混用会让渲染层 `.filter()` 崩溃。
 
 use tauri::Manager;
 use serde_json::Value;
-
-/// P0 未实装命令的统一桩:返回 Err,消息使用原 Electron channel 名,便于与渲染层日志对齐。
-fn stub(channel: &str) -> Result<serde_json::Value, String> {
-    Err(format!("P0 stub: {} 未实现", channel))
-}
 
 /// 获取主窗口(tauri.conf.json 中 label 为 "main" 的窗口)。
 fn main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
@@ -66,9 +62,11 @@ pub async fn api_bili_search(args: serde_json::Value) -> Result<serde_json::Valu
     let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
     let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
     let order = arr.get(2).and_then(|v| v.as_str()).unwrap_or("totalrank").to_string();
+    // DesktopApi.biliSearch 返回裸 Song[](TS 原版无 ok 包装);出错时返回空数组,
+    // 与 TS「searchVideos 内部 catch 后返回 []」的语义一致
     match crate::api::bilibili::search_videos(&kw, page, &order).await {
-        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
-        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+        Ok(data) => Ok(data),
+        Err(_) => Ok(serde_json::Value::Array(Vec::new())),
     }
 }
 
@@ -345,18 +343,32 @@ pub async fn api_kugou_search(args: serde_json::Value) -> Result<serde_json::Val
     }
 }
 
-/// 原通道 `api:kugouSearchArtists`(P0 桩)。
+/// api:kugouSearchArtists(keyword, page) → ok(SourceArtistBrief[])。
+/// TS ipc.ts:580 `searchKugouArtists(keyword, page, 20)`。
 #[tauri::command]
-pub fn api_kugou_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:kugouSearchArtists")
+pub async fn api_kugou_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    match crate::api::kugou_search::kugou_search_artists(&kw, page, 20).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
-/// 原通道 `api:kugouSearchPlaylists`(P0 桩)。
+/// api:kugouSearchPlaylists(keyword, page) → ok(SourcePlaylistBrief[])。
+/// TS ipc.ts:573 `searchKugouPlaylists(keyword, page, 20)`。
 #[tauri::command]
-pub fn api_kugou_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:kugouSearchPlaylists")
+pub async fn api_kugou_search_playlists(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let page = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    match crate::api::kugou_search::kugou_search_playlists(&kw, page, 20).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// 原通道 `api:neteaseArtistDetail`。位置参数:args[0]=artistId(number)。
@@ -391,11 +403,21 @@ pub async fn api_netease_artist_songs(
     }
 }
 
-/// 原通道 `api:neteaseFindArtist`(P0 桩;跨平台匹配引擎 P2 后续接入)。
+/// api:neteaseFindArtist(name) → ok(number|null)。
+/// TS ipc.ts:475 `ok(await netease.findArtistIdByName(name))`;TS
+/// findArtistIdByName 内部整体 try/catch,任何失败折算 null,故外层恒 ok。
 #[tauri::command]
-pub fn api_netease_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteaseFindArtist")
+pub async fn api_netease_find_artist(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let name = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = crate::api::artist::netease_find_artist_id_by_name(&name).await;
+    Ok(serde_json::json!({
+        "ok": true,
+        "data": match id {
+            Some(id) => serde_json::json!(id),
+            None => serde_json::Value::Null,
+        },
+    }))
 }
 
 /// 原通道 `api:neteasePersonalized`。
@@ -453,24 +475,35 @@ pub async fn api_netease_search(args: serde_json::Value) -> Result<serde_json::V
         .ok_or("api:neteaseSearch 缺 keyword")?
         .to_string();
     let offset = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    match crate::api::netease::search_songs(&kw, 30, offset).await {
+    Ok(crate::weblogin::netease_search_guarded(&kw, offset).await)
+}
+
+/// api:neteaseSearchArtists(keyword) → ok(NeteaseArtistBrief[])。
+/// TS ipc.ts:460 `searchArtists(keyword, 20)` 再映射(id/name/avatar/musicCount)。
+#[tauri::command]
+pub async fn api_netease_search_artists(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::netease::search_artist_briefs(&kw, 20).await {
         Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
         Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
     }
 }
 
-/// 原通道 `api:neteaseSearchArtists`(P0 桩)。
+/// api:neteaseSearchPlaylists(keyword) → ok(NeteasePlaylistBrief[])。
+/// TS ipc.ts:453 `searchPlaylistBrief(keyword, 20)`。
 #[tauri::command]
-pub fn api_netease_search_artists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteaseSearchArtists")
-}
-
-/// 原通道 `api:neteaseSearchPlaylists`(P0 桩)。
-#[tauri::command]
-pub fn api_netease_search_playlists(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:neteaseSearchPlaylists")
+pub async fn api_netease_search_playlists(
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let kw = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match crate::api::netease::search_playlist_brief(&kw, 20).await {
+        Ok(data) => Ok(serde_json::json!({ "ok": true, "data": data })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e.0 })),
+    }
 }
 
 /// api:qqArtistSongs(artistId) → ok(Song[])。TS getQqArtistSongs(artistId, 1, 50)。
@@ -613,11 +646,15 @@ pub async fn api_song_climax(args: serde_json::Value) -> Result<serde_json::Valu
     }
 }
 
-/// 原通道 `api:songDetail`(P0 桩)。
+/// api:songDetail(song) → ok(Record<string,string>)(ipc.ts:891-996)
+///
+/// 字段表由 `song_detail` 模块逐条复刻 TS:键名/顺序/取不到就整行不出现,
+/// 渲染层 SongDetailDialog 直接按序渲染。
 #[tauri::command]
-pub fn api_song_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("api:songDetail")
+pub async fn api_song_detail(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song = arr.first().cloned().unwrap_or(serde_json::Value::Null);
+    Ok(crate::song_detail::song_detail(&song).await)
 }
 
 /// api:songHot(song) → ok({items, errors})(ipc.ts:681 ok 包装)
@@ -664,11 +701,43 @@ pub async fn api_source_playlist_songs(args: serde_json::Value) -> Result<serde_
 
 // ============================== app (13 个) ==============================
 
-/// 原通道 `app:backupCreate`(P0 桩)。
+/// app:backupCreate() → ok({path, audioCount})(ipc.ts:2133-2194)
+///
+/// 弹保存对话框 → 打包 library.json + manifest.json + downloads/;
+/// 取消返回 `{ok:false,error:"已取消"}`(渲染层据此不弹错误提示)。
 #[tauri::command]
-pub fn app_backup_create(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn app_backup_create(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri_plugin_dialog::DialogExt;
     let _ = args;
-    stub("app:backupCreate")
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("选择备份保存位置")
+        .set_file_name(crate::backup::default_backup_name())
+        .add_filter("BiliMusic 备份", &["zip"])
+        .save_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let picked = tokio::task::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else {
+        return Ok(serde_json::json!({ "ok": false, "error": "已取消" }));
+    };
+    let mut dest = picked.into_path().map_err(|e| e.to_string())?;
+    if dest.extension().and_then(|e| e.to_str()) != Some("zip") {
+        // TS:`filePath.endsWith('.zip') ? filePath : filePath + '.zip'`
+        let mut s = dest.to_string_lossy().to_string();
+        s.push_str(".zip");
+        dest = std::path::PathBuf::from(s);
+    }
+    match crate::backup::create_backup(&dest) {
+        Ok(v) => Ok(v),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 /// app:checkUpdate() → UpdateCheckResult(GitHub Releases 语义比较)
@@ -844,11 +913,44 @@ pub fn app_relaunch(app: tauri::AppHandle, args: Value) -> Result<Value, String>
     app.restart();
 }
 
-/// 原通道 `app:restoreBackup`(P0 桩)。
+/// app:restoreBackup() → ok({message})(ipc.ts:2197-2270)
+///
+/// 成功后会 `app.restart()`(内存数据已过期);这里先回响应再延迟重启,
+/// 避免渲染层收不到结果。
 #[tauri::command]
-pub fn app_restore_backup(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn app_restore_backup(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri_plugin_dialog::DialogExt;
     let _ = args;
-    stub("app:restoreBackup")
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("选择备份文件")
+        .add_filter("BiliMusic 备份", &["zip"])
+        .pick_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let picked = tokio::task::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else {
+        return Ok(serde_json::json!({ "ok": false, "error": "已取消" }));
+    };
+    let src = picked.into_path().map_err(|e| e.to_string())?;
+    match crate::backup::restore_backup(&src) {
+        Ok(v) => {
+            // 与 TS 一致:恢复后重启,让内存状态从新库文件加载
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                handle.restart();
+            });
+            Ok(v)
+        }
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 /// P0 实装(原通道 `app:setWindowEffect`):no-op 返回 true(窗口材质 vibrancy P4 再接)。
@@ -975,22 +1077,17 @@ pub async fn auth_bili_qrpoll(args: serde_json::Value) -> Result<serde_json::Val
     Ok(crate::api::auth::bili_qr_poll(&key).await)
 }
 
-/// 原通道 `auth:biliWebLogin`。
+/// `auth:biliWebLogin` → `{ok, message}`
 ///
-/// TODO(P4):Electron 版开一个 `persist:bili-login` 分区的 BrowserWindow 打开
-/// `https://passport.bilibili.com/login`,每 700ms 轮询 `session.cookies.get` 等
-/// `SESSDATA` + `DedeUserID` 齐备后回填。
-/// Tauri 2 等价做法:
-///   1. `tauri::WebviewWindowBuilder::new(app, "bili-login", WebviewUrl::External(...))`
-///      配 `.data_directory(...)`(或 WebView2 的 `userDataFolder`)做持久分区;
-///   2. 用 `tauri_plugin_webview2` / `webview2-com` 的 `ICoreWebView2CookieManager`
-///      读取 HttpOnly cookie(`GetCookies` 同步版会阻塞 UI 线程,须在异步回调里取);
-///   3. 拿到 cookie 串后调 `api::bilibili::finish_bili_login`。
-/// 在 webview-2 cookie-manager 插件接入前,先引导用户走扫码/粘贴 cookie。
+/// 同步命令(非 async):内部要等用户完成登录,会阻塞几分钟。Tauri 把同步命令
+/// 放在独立线程池执行;若写成 async 就会占住 tokio worker,而里面的
+/// `run_login_window` 又需要 `block_on` 做回填,触发「runtime within runtime」panic。
+///
+/// 开 `passport.bilibili.com/login` 内嵌窗,轮询窗口会话 cookie,
+/// `SESSDATA` + `DedeUserID` 齐备即回填并关窗;用户关窗返回「已取消登录」。
 #[tauri::command]
-pub fn auth_bili_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    Ok(crate::api::auth::web_login_pending_json())
+pub fn auth_bili_web_login(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    Ok(crate::weblogin::bili_login(&app))
 }
 
 /// 原通道 `auth:kgLogout`(platform)。
@@ -1112,11 +1209,13 @@ pub async fn auth_ne_qrpoll(args: serde_json::Value) -> Result<serde_json::Value
     Ok(crate::api::auth::ne_qr_poll(&key).await)
 }
 
-/// 原通道 `auth:neWebLogin`(内嵌登录窗待接入,见 `auth_bili_web_login` 的 TODO)。
+/// `auth:neWebLogin` → `{ok, message}`
+///
+/// 内嵌 `music.163.com` 登录页(扫码/验证码/密码/滑块全由官方页面处理),
+/// `MUSIC_U` 出现且能拉到账号资料才算成功。
 #[tauri::command]
-pub fn auth_ne_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    Ok(crate::api::auth::web_login_pending_json())
+pub fn auth_ne_web_login(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    Ok(crate::weblogin::netease_login(&app))
 }
 
 /// 原通道 `auth:qqLogout`。
@@ -1126,20 +1225,23 @@ pub fn auth_qq_logout(args: serde_json::Value) -> Result<serde_json::Value, Stri
     Ok(crate::api::auth::qq_logout())
 }
 
-/// 原通道 `auth:qqWebLogin`(kind: 'qq' | 'wx')。
+/// `auth:qqWebLogin(kind)` → `{ok, message}`(kind: 'qq' | 'wx')
 ///
-/// QQ 音乐只能靠 ptlogin 网页登录(没有可用的扫码协议),因此本通道完全依赖内嵌窗口,
-/// 与 bili/netease 的 web-login 一样留待 P4 接入 webview-2 cookie manager。
-/// 详见 `auth_bili_web_login` 的 TODO;QQ 额外注意:开窗前必须清空
-/// `persist:qq-login` 分区,否则上次的 `qm_keyst` 会让"微信登录"直接复用 QQ 账号。
+/// QQ 音乐没有可用的扫码协议,只能走官方授权页(QQ 互联 / 微信 OAuth 二选一);
+/// 登录后回跳 `wx_redirect.html` 在页面内完成 code 兑换并种下 `qm_keyst`。
+/// 判据只认 `qm_keyst`(微信登录的 uin 字段名不同,不强求,与 TS 一致)。
 #[tauri::command]
-pub fn auth_qq_web_login(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _kind = args
+pub fn auth_qq_web_login(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let kind = args
         .as_array()
         .and_then(|a| a.first())
         .and_then(|v| v.as_str())
-        .unwrap_or("qq");
-    Ok(crate::api::auth::web_login_pending_json())
+        .unwrap_or("qq")
+        .to_string();
+    Ok(crate::weblogin::qq_login(&app, &kind))
 }
 
 
@@ -1274,35 +1376,127 @@ pub async fn bili_import_history(args: serde_json::Value) -> Result<serde_json::
     }
 }
 
-/// 原通道 `bili:reportWatch`(P0 桩)。
+/// bili:reportWatch(bvid, cid, seconds) → {ok, code?, error?}(ipc.ts:1217)
+///
+/// heartbeat 写观看历史;需登录(SESSDATA + bili_jct)。
 #[tauri::command]
-pub fn bili_report_watch(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("bili:reportWatch")
+pub async fn bili_report_watch(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let bvid = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let cid = arr
+        .get(1)
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(0);
+    let seconds = arr
+        .get(2)
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(0);
+    Ok(crate::api::bilibili::report_watch(&bvid, cid, seconds).await)
 }
 
 
 // ============================== disguise (3 个) ==============================
 
-/// 原通道 `disguise:create`(P0 桩)。
-#[tauri::command]
-pub fn disguise_create(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("disguise:create")
+/// 图标/脚本目录:`<app_data_dir>/disguise`(TS `app.getPath('userData')/disguise`)。
+fn disguise_icon_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("获取数据目录失败: {e}"))?;
+    Ok(base.join("disguise"))
 }
 
-/// 原通道 `disguise:icon`(P0 桩)。
-#[tauri::command]
-pub fn disguise_icon(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("disguise:icon")
+/// 打包资源目录(TS `process.resourcesPath`;开发态为 None)。
+fn disguise_resources_dir(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().resource_dir().ok()
 }
 
-/// 原通道 `disguise:presets`(P0 桩)。
+/// 当前 exe 所在目录(TS `process.execPath` 的目录)。
+fn disguise_exe_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// disguise:create(presetId, customName?) → {ok, path} / {ok:false, error}
+///
+/// 只接受已知预设,避免渲染层传入任意名称在桌面建文件。
+/// PowerShell 调用较慢(1-2s),放 blocking 线程池,不冻结 UI。
+#[tauri::command]
+pub async fn disguise_create(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let preset_id = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let custom_name = arr.get(1).and_then(|v| v.as_str()).map(str::to_owned);
+    if crate::disguise::find_preset(&preset_id).is_none() {
+        return Ok(serde_json::json!({ "ok": false, "error": "未知的伪装目标" }));
+    }
+    let icons_dir = disguise_icon_dir(&app)?;
+    let resources_dir = disguise_resources_dir(&app);
+    let exe_dir = disguise_exe_dir();
+    let desktop_dir = app
+        .path()
+        .desktop_dir()
+        .map_err(|e| format!("获取桌面目录失败: {e}"))?;
+    let target_exe =
+        std::env::current_exe().map_err(|e| format!("获取应用路径失败: {e}"))?;
+    let work_dir = exe_dir
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let result = tokio::task::spawn_blocking(move || {
+        crate::disguise::create_shortcut(
+            &preset_id,
+            custom_name.as_deref(),
+            &icons_dir,
+            resources_dir.as_deref(),
+            exe_dir.as_deref(),
+            &desktop_dir,
+            &target_exe,
+            &work_dir,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match result {
+        Ok((lnk, _name)) => Ok(serde_json::json!({ "ok": true, "path": lnk.to_string_lossy() })),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+/// disguise:icon(id) → data URL(空串表示失败,等价 TS `iconDataUrl`)
+///
+/// 设置页会一次性并发请求全部预设图标;可能触发 exe 图标提取(PowerShell),
+/// 故同样放 blocking 线程池。
+#[tauri::command]
+pub async fn disguise_icon(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let id = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let icons_dir = disguise_icon_dir(&app)?;
+    let resources_dir = disguise_resources_dir(&app);
+    let exe_dir = disguise_exe_dir();
+    let url = tokio::task::spawn_blocking(move || {
+        crate::disguise::icon_data_url(
+            &id,
+            &icons_dir,
+            resources_dir.as_deref(),
+            exe_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Value::String(url))
+}
+
+/// disguise:presets() → [{id, name, description}]
 #[tauri::command]
 pub fn disguise_presets(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("disguise:presets")
+    Ok(crate::disguise::presets_payload())
 }
 
 
@@ -1979,11 +2173,21 @@ pub async fn netease_import_playlist(args: serde_json::Value) -> Result<serde_js
     ))
 }
 
-/// 原通道 `netease:scrobble`(P0 桩)。
+/// netease:scrobble(songId, seconds?) → {ok, code?, error?}(ipc.ts:1216)
+///
+/// 歌曲实际播放 ≥30s 后由播放器调用;seconds 缺省 30(TS 默认参数)。
 #[tauri::command]
-pub fn netease_scrobble(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("netease:scrobble")
+pub async fn netease_scrobble(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song_id = arr
+        .first()
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(0);
+    let seconds = arr
+        .get(1)
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(30);
+    Ok(crate::api::netease::scrobble(song_id, seconds).await)
 }
 
 /// netease:userPlaylists() → ok([]) / ok([{id,name,coverUrl?,count}])(ipc.ts:1373-1380)
@@ -2014,21 +2218,38 @@ pub async fn netease_user_playlists(args: serde_json::Value) -> Result<serde_jso
     }
 }
 
-/// 原通道 `netease:playRecord`(P0 桩)。
+/// netease:playRecord() → ok({songs, notLoggedIn, error?})(ipc.ts:1229)
+///
+/// 云端听歌排行:最近一周优先,空则累计。需登录(未登录 notLoggedIn=true)。
+/// 与 TS 一致:异常也包成 `ok:true` 的 data(错误放在 data.error,列表为空)。
 #[tauri::command]
-pub fn netease_play_record(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn netease_play_record(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("netease:playRecord")
+    let r = crate::api::netease::get_play_record().await;
+    Ok(serde_json::json!({ "ok": true, "data": r }))
 }
 
 
 // ============================== pages (1 个) ==============================
 
-/// 原通道 `pages:get`(P0 桩)。
+/// pages:get(bvid) → BiliPage[](裸数组;ipc.ts:1013 直接返回 getVideoPages)
+///
+/// 失败按 TS 语义返回空数组(getVideoPages 内部 catch → [])。
 #[tauri::command]
-pub fn pages_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("pages:get")
+pub async fn pages_get(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let bvid = args
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if bvid.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    match crate::api::bilibili::get_video_pages(&bvid).await {
+        Ok(pages) => Ok(serde_json::to_value(pages).unwrap_or_else(|_| Value::Array(Vec::new()))),
+        Err(_) => Ok(Value::Array(Vec::new())),
+    }
 }
 
 
@@ -2286,18 +2507,28 @@ pub async fn qq_import_playlist(args: serde_json::Value) -> Result<serde_json::V
     ))
 }
 
-/// 原通道 `qq:recentPlay`(P0 桩)。
+/// qq:recentPlay() → ok({ok, notLoggedIn?, songs, error?})(ipc.ts:1222)
+///
+/// 云端最近播放(50 首)。需登录 QQ 音乐;未登录时 `data.notLoggedIn=true`,
+/// 渲染层据此提示登录(故这里恒以 `ok:true` 包一层,与 TS 的原样 try/catch 一致)。
 #[tauri::command]
-pub fn qq_recent_play(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn qq_recent_play(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
-    stub("qq:recentPlay")
+    let r = crate::api::qq_search::recent_play(50).await;
+    Ok(serde_json::json!({ "ok": true, "data": r }))
 }
 
-/// 原通道 `qq:reportRecently`(P0 桩)。
+/// qq:reportRecently(songId) → {ok, code?, error?}(ipc.ts:1221)
+///
+/// 歌曲实际播放 ≥30s 后由播放器调用。
 #[tauri::command]
-pub fn qq_report_recently(args: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _ = args;
-    stub("qq:reportRecently")
+pub async fn qq_report_recently(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let arr = args.as_array().cloned().unwrap_or_default();
+    let song_id = arr
+        .first()
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(0);
+    Ok(crate::api::qq_search::report_recently(song_id).await)
 }
 
 /// qq:userPlaylists() → ok([{id,name,coverUrl,count}])(ipc.ts:1401-1406)
@@ -2338,11 +2569,46 @@ pub async fn search_suggest(args: serde_json::Value) -> Result<serde_json::Value
 
 // ============================== settings (1 个) ==============================
 
-/// 原通道 `settings:pickImage`(P0 桩)。
+/// 登记选中的图片并返回原路径(空路径/非文件返回 None)。
+///
+/// 从对话框抽出来单独可测:自定义底图必须进 `bmedia://local` 白名单,
+/// 否则渲染层加载图片会被协议层拒绝。
+pub fn pick_image_from(path: &std::path::Path) -> Option<String> {
+    if path.as_os_str().is_empty() || !path.is_file() {
+        return None;
+    }
+    let text = path.to_string_lossy().to_string();
+    crate::media::cache::register_local_path(&text);
+    Some(text)
+}
+
+/// settings:pickImage() → string|null(图片选择对话框;ipc.ts:427)
 #[tauri::command]
-pub fn settings_pick_image(args: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn settings_pick_image(
+    app: tauri::AppHandle,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri_plugin_dialog::DialogExt;
     let _ = args;
-    stub("settings:pickImage")
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("选择图片")
+        .add_filter("图片", &["jpg", "jpeg", "png", "webp", "gif", "bmp"])
+        .pick_file(move |p| {
+            let _ = tx.send(p);
+        });
+    // 对话框回调在 UI 线程;此处异步等待,不阻塞命令线程
+    let picked = tokio::task::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    match picked {
+        Some(p) => {
+            let path = p.into_path().map_err(|e| e.to_string())?;
+            Ok(pick_image_from(&path).map(Value::String).unwrap_or(Value::Null))
+        }
+        None => Ok(Value::Null),
+    }
 }
 
 

@@ -19,7 +19,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, REFERER, USER_AGENT};
 use serde_json::{json, Value};
 
 use super::http::{self, HttpError, HttpResult};
@@ -413,4 +413,279 @@ pub async fn qq_artist_songs(artist_mid: &str, page: u32) -> HttpResult<Value> {
     Ok(Value::Array(
         list.iter().filter_map(qq_song_from_item).collect(),
     ))
+}
+
+// ============ 播放记录(读 / 写;TS qqmusic.ts 930-1049) ============
+
+/// 登录 cookie 提供者(默认空;由 lib.rs 启动时注入 `store` 读取实现)。
+///
+/// 用注入而非直接 `crate::store`:本模块会被独立测试挂载(不链接 store)。
+static QQ_COOKIE_PROVIDER: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
+/// 安装登录 cookie 提供者(与 bilibili 的 subtitle hook 同款接线方式)。
+pub fn set_cookie_provider(f: fn() -> String) {
+    let _ = QQ_COOKIE_PROVIDER.set(f);
+}
+
+/// 登录 cookie(TS `qqCookie`;持久化在 library.qqAuth.cookie)。
+fn login_cookie() -> String {
+    QQ_COOKIE_PROVIDER
+        .get()
+        .map(|f| f())
+        .unwrap_or_default()
+}
+
+/// TS `getQqUin`:uin → wx_uin → wxuin,去掉 'o' 前缀;无登录态 '0'。
+fn login_uin(cookie: &str) -> String {
+    for name in ["uin", "wx_uin", "wxuin"] {
+        if let Some(raw) = cookie_value(cookie, name) {
+            let raw = raw.strip_prefix('o').unwrap_or(&raw);
+            if !raw.is_empty() {
+                return raw.to_string();
+            }
+        }
+    }
+    "0".to_string()
+}
+
+/// `(?:^|;\s*)name=(o?\d+)` 的宽松版:取 cookie 里指定名字的非空值。
+fn cookie_value(cookie: &str, name: &str) -> Option<String> {
+    for part in cookie.split(';') {
+        let t = part.trim();
+        let Some(tail) = t.strip_prefix(name) else {
+            continue;
+        };
+        let Some(v) = tail.strip_prefix('=') else {
+            continue;
+        };
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// 带登录态的 musicu.fcg POST(TS `postMusicu`:有 cookie 才附加 Cookie 头)。
+async fn post_musicu_login(req: Value, comm: Value) -> HttpResult<Value> {
+    let cookie = login_cookie();
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static(http::DEFAULT_USER_AGENT));
+    headers.insert(REFERER, HeaderValue::from_static("https://y.qq.com/"));
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if !cookie.is_empty() {
+        if let Ok(v) = HeaderValue::from_str(&cookie) {
+            headers.insert(COOKIE, v);
+        }
+    }
+    let body = json!({ "comm": comm, "req": req });
+    let body_bytes =
+        serde_json::to_vec(&body).map_err(|e| HttpError(format!("serialize error: {e}")))?;
+    http::http_post_json("https://u.y.qq.com/cgi-bin/musicu.fcg", body_bytes, &headers).await
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 上报「最近播放」(TS `reportRecently`,ReportPlayRecentlyInfo;无需签名通道)。
+/// 歌曲实际播放 ≥30s 后由播放器调用。返回 `{ ok, code?, error? }`。
+pub async fn report_recently(song_id: i64) -> Value {
+    let cookie = login_cookie();
+    let uin = login_uin(&cookie);
+    if uin == "0" {
+        return json!({ "ok": false, "error": "未登录QQ音乐" });
+    }
+    if song_id <= 0 {
+        return json!({ "ok": false, "error": "缺少QQ音乐歌曲 id" });
+    }
+    let body = json!({
+        "comm": { "ct": "19", "cv": "1859", "uin": uin, "format": "json" },
+        "music.musicasset.PlayRecentlyWrite.ReportPlayRecentlyInfo": {
+            "module": "music.musicasset.PlayRecentlyWrite",
+            "method": "ReportPlayRecentlyInfo",
+            "param": {
+                "data": [
+                    {
+                        "id": song_id.to_string(),
+                        "type": 2,
+                        "lastTime": now_secs(),
+                        "listenCnt": 1,
+                        "auxillaryID": "0",
+                        "auxillaryDict": { "vip": "1" }
+                    }
+                ]
+            }
+        }
+    });
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static(http::DEFAULT_USER_AGENT));
+    headers.insert(REFERER, HeaderValue::from_static("https://y.qq.com/"));
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Ok(v) = HeaderValue::from_str(&cookie) {
+        headers.insert(COOKIE, v);
+    }
+    let body_bytes = match serde_json::to_vec(&body) {
+        Ok(b) => b,
+        Err(e) => return json!({ "ok": false, "error": format!("serialize error: {e}") }),
+    };
+    match http::http_post_json(
+        "https://u.y.qq.com/cgi-bin/musicu.fcg?cgiKey=ReportPlayRecentlyInfo",
+        body_bytes,
+        &headers,
+    )
+    .await
+    {
+        Ok(resp) => {
+            let code = resp.get("code").and_then(Value::as_i64).or_else(|| {
+                resp.pointer("/music.musicasset.PlayRecentlyWrite.ReportPlayRecentlyInfo/code")
+                    .and_then(Value::as_i64)
+            });
+            match code {
+                Some(0) => json!({ "ok": true, "code": 0 }),
+                Some(c) => json!({ "ok": false, "code": c, "error": format!("code {c}") }),
+                None => json!({ "ok": false, "error": "code null" }),
+            }
+        }
+        Err(e) => json!({ "ok": false, "error": e.0 }),
+    }
+}
+
+/// vecPlayRecord 条目 → Song(TS `qqSongFromRecord`;字段随端版本有差异,宽松映射)。
+fn song_from_record(it: &Value) -> Option<Value> {
+    let song = it.get("song_info").or_else(|| it.get("song")).unwrap_or(it);
+    let numeric_id = get(song, "id")
+        .or_else(|| get(it, "id"))
+        .map(js_number)
+        .filter(|n| !n.is_nan())
+        .unwrap_or(0.0) as i64;
+    let mid = str_field(song, "mid");
+    let mid = if mid.is_empty() { str_field(it, "mid") } else { mid };
+    if numeric_id <= 0 && mid.is_empty() {
+        return None;
+    }
+    let iv = song
+        .get("interval")
+        .and_then(|v| v.get("value"))
+        .map(js_number)
+        .or_else(|| song.get("interval").map(js_number))
+        .or_else(|| it.get("interval").map(js_number))
+        .unwrap_or(0.0);
+    let singers: Vec<String> = song
+        .get("singer")
+        .and_then(Value::as_array)
+        .or_else(|| it.get("singer").and_then(Value::as_array))
+        .map(|a| {
+            a.iter()
+                .map(|s| decode_entities(&str_field(s, "name")))
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let artist = if singers.is_empty() {
+        "未知".to_string()
+    } else {
+        singers.join(" / ")
+    };
+    let title = {
+        let raw = get(song, "name")
+            .or_else(|| get(song, "songname"))
+            .or_else(|| get(it, "songname"))
+            .map(js_string)
+            .unwrap_or_default();
+        let t = decode_entities(raw.trim());
+        if t.is_empty() { "未知".to_string() } else { t }
+    };
+    let album = {
+        let from_song = song
+            .get("album")
+            .map(|a| decode_entities(&str_field(a, "name")))
+            .unwrap_or_default();
+        if from_song.is_empty() {
+            decode_entities(&str_field(it, "albumname"))
+        } else {
+            from_song
+        }
+    };
+    let album_mid = song
+        .get("album")
+        .map(|a| str_field(a, "mid"))
+        .unwrap_or_default();
+    let cover = if !album_mid.is_empty() {
+        Some(format!(
+            "https://y.gtimg.cn/music/photo_new/T002R300x300M000{album_mid}.jpg"
+        ))
+    } else {
+        let m = str_field(it, "albummid");
+        if m.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "https://y.gtimg.cn/music/photo_new/T002R300x300M000{m}.jpg"
+            ))
+        }
+    };
+    let mut song_obj = json!({
+        "id": if numeric_id > 0 { format!("qq-{numeric_id}") } else { format!("qq-{mid}") },
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "coverUrl": cover,
+        "duration": if iv.is_nan() { 0 } else { iv.round() as i64 },
+        "source": "QQMUSIC",
+        "page": 1,
+        "addedAt": now_ms(),
+    });
+    if !mid.is_empty() {
+        song_obj["qqMid"] = json!(mid);
+    }
+    if numeric_id > 0 {
+        song_obj["qqId"] = json!(numeric_id);
+    }
+    Some(song_obj)
+}
+
+
+/// 云端最近播放(TS `getRecentPlay`):musicu `RecentPlayList.GetRecentPlayList`。
+/// 返回 `{ ok, notLoggedIn?, songs, error? }`。
+pub async fn recent_play(limit: u32) -> Value {
+    let cookie = login_cookie();
+    let uin = login_uin(&cookie);
+    if uin == "0" {
+        return json!({ "ok": false, "notLoggedIn": true, "songs": [] });
+    }
+    let req = json!({
+        "music.musichallSong.RecentPlayList": {
+            "module": "music.musichallSong.RecentPlayList",
+            "method": "GetRecentPlayList",
+            "param": { "uin": uin, "begin": 0, "num": limit }
+        }
+    });
+    let comm = json!({ "ct": "19", "cv": "1859", "uin": uin, "format": "json" });
+    match post_musicu_login(req, comm).await {
+        Ok(resp) => {
+            let code = resp
+                .get("code")
+                .and_then(Value::as_i64)
+                .or_else(|| resp.pointer("/req/code").and_then(Value::as_i64));
+            if code != Some(0) {
+                return json!({
+                    "ok": false,
+                    "songs": [],
+                    "error": format!("code {}", code.unwrap_or(-1)),
+                });
+            }
+            let items = resp
+                .pointer("/req/data/vecPlayRecord")
+                .or_else(|| resp.pointer("/req/data/list"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let songs: Vec<Value> = items.iter().filter_map(song_from_record).collect();
+            json!({ "ok": true, "songs": songs })
+        }
+        Err(e) => json!({ "ok": false, "songs": [], "error": e.0 }),
+    }
 }

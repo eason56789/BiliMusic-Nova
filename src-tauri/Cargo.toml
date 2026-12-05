@@ -34,6 +34,14 @@ p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 sha2 = "0.10"
 # QRC 歌词 zlib 解压(TS inflateSync/inflateRawSync)
 flate2 = "1"
+# 备份/恢复(BiliMusic-备份-YYYY-MM-DD.zip:library.json + manifest.json + downloads/)
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# 内嵌网页登录窗的 HttpOnly cookie 采集:走 WebView2 的 ICoreWebView2CookieManager
+# (版本必须与 tauri 内部依赖一致,否则 ICoreWebView2Controller 类型对不上)
+[target."cfg(windows)".dependencies]
+webview2-com = "0.39"
+# PWSTR / Interface 等 COM 基础类型(版本跟随 tauri 的 0.62,避免双版本)
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"] }
 # Win11 Mica/Win10 Acrylic 背景材质
 window-vibrancy = "0.6"
 # 单实例:重复启动聚焦已有窗口(防双实例写坏 library.json)

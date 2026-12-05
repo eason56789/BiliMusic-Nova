@@ -280,74 +280,13 @@ async fn qq_artist_profile(singer_mid: &str) -> Option<Value> {
     Some(p)
 }
 
-// ============ 内联:酷狗歌手搜索(TS kugou.ts searchKugouArtists 174-202) ============
+// ============ 酷狗歌手搜索(TS kugou.ts searchKugouArtists 174-202) ============
 
-/// www.kugou.com Referer(kugou_search.rs 同款,其 kg_headers 私有故内联)。
-fn kg_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(USER_AGENT, HeaderValue::from_static(http::DEFAULT_USER_AGENT));
-    headers.insert(REFERER, HeaderValue::from_static("https://www.kugou.com/"));
-    headers
-}
-
-/// TS `searchKugouArtists`(kugou.ts 174-202):歌手搜索(mobilecdnbj.kugou.com
-/// api/v3/search/singer;**必须 HTTP** —— 该域名 HTTPS 证书主机名不匹配,与 TS
-/// 一致走 HTTP)。返回 `SourceArtistBrief[]` 形状(serde_json 数组)。
+/// TS `searchKugouArtists`:单一实现在 [`kugou_search::kugou_search_artists`]
+/// (本文件此前内联过一份,现改为委托,避免两处维护)。返回
+/// `SourceArtistBrief[]` 形状;跨平台查找只关心 name/id,故失败按空数组处理。
 async fn kugou_search_artists(keyword: &str, page: u32, page_size: u32) -> HttpResult<Value> {
-    let url = format!(
-        "http://mobilecdnbj.kugou.com/api/v3/search/singer?keyword={}&page={}&pagesize={}&showtype=1&version=9108",
-        http::form_urlencode(keyword),
-        page.max(1),
-        page_size.max(1).min(50)
-    );
-    let json = http::http_get_json(&url, &kg_headers()).await?;
-    // TS:raw = Array.isArray(json) ? json : (json?.data?.info ?? json?.data ?? [])
-    //     再 Array.isArray(raw) 兜底(非数组一律按空)
-    let null_v = Value::Null;
-    let raw = if json.is_array() {
-        &json
-    } else {
-        json.pointer("/data/info")
-            .filter(|v| !v.is_null())
-            .or_else(|| json.get("data").filter(|d| !d.is_null()))
-            .unwrap_or(&null_v)
-    };
-    let empty: Vec<Value> = Vec::new();
-    let items = raw.as_array().unwrap_or(&empty);
-    Ok(Value::Array(
-        items
-            .iter()
-            .filter_map(|it| {
-                let id = str_field(it, "singerid");
-                if id.is_empty() {
-                    return None;
-                }
-                let name = decode_entities(str_field(it, "singername").trim());
-                let name = if name.is_empty() {
-                    format!("歌手 {id}")
-                } else {
-                    name
-                };
-                let mut brief = json!({ "id": id, "name": name });
-                // TS:normalizeKugouCover(it?.imgurl ?? it?.singerimg) ?? undefined
-                let avatar = get(it, "imgurl")
-                    .or_else(|| get(it, "singerimg"))
-                    .and_then(|raw| kugou_search::normalize_kugou_cover(raw, 480));
-                if let Some(avatar) = avatar {
-                    brief["avatar"] = json!(avatar);
-                }
-                // TS:Number(it?.songcount ?? it?.musiccount ?? 0) || undefined
-                let music_count = get(it, "songcount")
-                    .or_else(|| get(it, "musiccount"))
-                    .map(js_number)
-                    .unwrap_or(0.0);
-                if !music_count.is_nan() && music_count > 0.0 {
-                    brief["musicCount"] = json!(music_count as i64);
-                }
-                Some(brief)
-            })
-            .collect(),
-    ))
+    kugou_search::kugou_search_artists(keyword, page, page_size).await
 }
 
 // ============ 跨平台查找(TS findArtistAcrossPlatforms 30-59) ============

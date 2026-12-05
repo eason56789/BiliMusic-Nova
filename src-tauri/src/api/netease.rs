@@ -1059,12 +1059,51 @@ pub fn song_from_netease(raw: &Value) -> Value {
 /// TS `searchSongs(keyword, limit=30, offset)`:
 /// search/get → songFromNetease 归一化 → 旧接口缺封面时用 song_detail 批量补齐。
 /// 返回 `{songs, hasMore, total}`(TS searchSongs 返回形状)。
+/// 把验证窗里采到的 cookie 串合并进全局 cookie 状态(风控验证的重试前调用)。
+pub fn merge_verify_cookies(raw: &str) {
+    if raw.trim().is_empty() {
+        return;
+    }
+    with_cookies(|map| {
+        for part in raw.split(';') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = part.split_once('=') {
+                let k = k.trim();
+                if !k.is_empty() {
+                    map.insert(k.to_string(), v.trim().to_string());
+                }
+            }
+        }
+    });
+}
+
 pub async fn search_songs(keyword: &str, limit: u32, offset: u32) -> HttpResult<Value> {
-    let payload = format!(
-        "{{\"s\":{},\"type\":\"1\",\"limit\":\"{limit}\",\"offset\":\"{offset}\"}}",
-        json_quote(keyword)
-    );
+    let payload = search_payload(keyword, "1", limit, offset);
     let json = weapi_post("/search/get", &payload).await?;
+    Ok(map_search_payload(&json).await)
+}
+
+/// `/search/get` 的 request body(键序与 TS 一致:`s,type,limit,offset`)。
+pub fn search_payload(keyword: &str, kind: &str, limit: u32, offset: u32) -> String {
+    format!(
+        "{{\"s\":{},\"type\":\"{kind}\",\"limit\":\"{limit}\",\"offset\":\"{offset}\"}}",
+        json_quote(keyword)
+    )
+}
+
+/// `/search/get` 的原始响应(供 commands 层检测风控 -462 后弹验证窗重试)。
+pub async fn search_get_raw(keyword: &str, kind: &str, limit: u32, offset: u32) -> HttpResult<Value> {
+    weapi_post("/search/get", &search_payload(keyword, kind, limit, offset)).await
+}
+
+/// `/search/get` 原始响应 → `{songs,hasMore,total}`(含封面补齐)。
+///
+/// 风控(-462)时 `result` 为 null,这里自然得到空列表;调用方若需要区分风控,
+/// 应先看 `search_get_raw` 的 code。
+pub async fn map_search_payload(json: &Value) -> Value {
     let result = json.get("result").cloned().unwrap_or(Value::Null);
     let raw_songs = result.get("songs").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut songs: Vec<Value> = raw_songs.iter().map(song_from_netease).collect();
@@ -1114,11 +1153,11 @@ pub async fn search_songs(keyword: &str, limit: u32, offset: u32) -> HttpResult<
         .get("songCount")
         .and_then(Value::as_i64)
         .unwrap_or(songs.len() as i64);
-    Ok(serde_json::json!({
+    serde_json::json!({
         "songs": songs,
         "hasMore": has_more,
         "total": total,
-    }))
+    })
 }
 
 /// TS `searchArtists`(netease.ts 697-705):歌手搜索,返回 `result.artists` 原始数组。
@@ -1279,5 +1318,299 @@ pub async fn is_risk_control_active() -> bool {
     match get_song_url(347230, 2).await {
         Ok(v) => v.get("code").and_then(Value::as_i64) == Some(-462),
         Err(_) => false,
+    }
+}
+
+// ============ 播放记录(读 / 写;TS netease.ts 933-1001) ============
+
+/// 上传播放记录(打卡):WEAPI `/api/feedback/weblog`(TS `scrobble`)。
+/// 网易云打卡的 WEAPI body(TS `scrobble` 里的 `logs: JSON.stringify([...])`)。
+///
+/// 手工拼字符串:键序必须与 TS `JSON.stringify`(插入序)逐字节一致,
+/// 而 `serde_json::Map` 默认按字母序重排。
+fn scrobble_payload(song_id: i64, time_played: i64) -> String {
+    format!(
+        concat!(
+            "{{\"logs\":\"[{{\\\"action\\\":\\\"play\\\",\\\"json\\\":{{",
+            "\\\"download\\\":0,\\\"end\\\":\\\"play\\\",\\\"id\\\":{song},",
+            "\\\"sourceId\\\":\\\"\\\",\\\"sourceLoad\\\":\\\"\\\",\\\"time\\\":{time},",
+            "\\\"type\\\":\\\"song\\\",\\\"wifi\\\":0,\\\"source\\\":\\\"list\\\"",
+            "}}}}]\"}}"
+        ),
+        song = song_id,
+        time = time_played,
+    )
+}
+
+/// body 结构与网易云网页端一致。返回 `{ ok, code?, error? }`。
+pub async fn scrobble(song_id: i64, time_played: i64) -> Value {
+    if !has_login() {
+        return serde_json::json!({ "ok": false, "error": "未登录网易云" });
+    }
+    if song_id <= 0 {
+        return serde_json::json!({ "ok": false, "error": "缺少网易云歌曲 id" });
+    }
+    let payload = scrobble_payload(song_id, time_played);
+    match weapi_post("/api/feedback/weblog", &payload).await {
+        Ok(json) => {
+            if code_of(&json) == Some(200) {
+                serde_json::json!({ "ok": true, "code": 200 })
+            } else {
+                let code = code_of(&json);
+                let error = json
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("code {}", code.unwrap_or(-1)));
+                let mut out = serde_json::json!({ "ok": false, "error": error });
+                if let Some(c) = code {
+                    out["code"] = serde_json::json!(c);
+                }
+                out
+            }
+        }
+        Err(e) => serde_json::json!({ "ok": false, "error": e.0 }),
+    }
+}
+
+/// 云端播放记录(听歌排行):先取最近一周(type=0),为空再取累计(type=1)
+/// (TS `getPlayRecord`)。需登录(拿 uid);条目走 `song_from_netease` 映射。
+pub async fn get_play_record() -> Value {
+    if !has_login() {
+        return serde_json::json!({ "songs": [], "notLoggedIn": true });
+    }
+    // TS `getNeteaseAccount()`:WEAPI `/w/nuser/account/get` 取 profile.userId。
+    // 这里内联,避免 netease 模块对 importer 的反向依赖(独立测试挂载时无 importer)。
+    let account = match weapi_post("/w/nuser/account/get", "{}").await {
+        Ok(json) if json.get("code").and_then(Value::as_i64) == Some(200) => {
+            json.get("profile").cloned()
+        }
+        _ => None,
+    };
+    let Some(account) = account else {
+        return serde_json::json!({ "songs": [], "notLoggedIn": true });
+    };
+    let uid = match account.get("userId") {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    if uid.is_empty() {
+        return serde_json::json!({ "songs": [], "notLoggedIn": true });
+    }
+    // TS:`fetchType = (type) => callWeApi('/api/play/record', { uid, type, limit: '50' })`
+    async fn fetch_record(uid: &str, type_: &str) -> HttpResult<Value> {
+        let payload = format!(
+            "{{\"uid\":{},\"type\":{},\"limit\":\"50\"}}",
+            json_quote(uid),
+            json_quote(type_)
+        );
+        weapi_post("/api/play/record", &payload).await
+    }
+    let json = match fetch_record(&uid, "0").await {
+        Ok(v) => v,
+        Err(e) => {
+            return serde_json::json!({ "songs": [], "notLoggedIn": false, "error": e.0 });
+        }
+    };
+    let mut list = json
+        .get("weekData")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if list.is_empty() {
+        match fetch_record(&uid, "1").await {
+            Ok(v) => {
+                list = v
+                    .get("allData")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Err(e) => {
+                return serde_json::json!({ "songs": [], "notLoggedIn": false, "error": e.0 });
+            }
+        }
+    }
+    let songs: Vec<Value> = list
+        .iter()
+        .map(|it| {
+            let raw = it.get("song").unwrap_or(it);
+            song_from_netease(raw)
+        })
+        .filter(|s| {
+            s.get("neteaseId")
+                .and_then(Value::as_i64)
+                .map(|id| id > 0)
+                .unwrap_or(false)
+        })
+        .collect();
+    serde_json::json!({ "songs": songs, "notLoggedIn": false })
+}
+
+// ============ 歌单 / 歌手搜索(TS netease.ts 544-556 / 788-800 / ipc.ts 453-474) ============
+
+/// JS `Number(v)` 语义(本文件此前只用到整数字段,这里为搜索归一化补一个)。
+/// null → 0,空白串 → 0,布尔 → 0/1,解析失败 → NaN。
+fn number_of(v: &Value) -> f64 {
+    match v {
+        Value::Null => 0.0,
+        Value::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                0.0
+            } else {
+                t.parse::<f64>().unwrap_or(f64::NAN)
+            }
+        }
+        _ => f64::NAN,
+    }
+}
+
+/// TS `searchPlaylists(keyword, limit=30, offset=0)`(netease.ts 544-556):
+/// WEAPI `/search/get`,type=1000,返回 `result.playlists` 原始数组。
+pub async fn search_playlists(keyword: &str, limit: u32, offset: u32) -> HttpResult<Value> {
+    let payload = format!(
+        "{{\"s\":{},\"type\":\"1000\",\"limit\":\"{limit}\",\"offset\":\"{offset}\"}}",
+        json_quote(keyword)
+    );
+    let json = weapi_post("/search/get", &payload).await?;
+    Ok(json
+        .pointer("/result/playlists")
+        .cloned()
+        .unwrap_or(Value::Array(Vec::new())))
+}
+
+/// TS `searchPlaylistBrief(keyword, limit=20)`(netease.ts 788-800):
+/// 歌单搜索结果 → `NeteasePlaylistBrief[]`。TS 里 undefined 字段在 IPC 序列化
+/// 时被丢弃,这里同样「有值才带字段」;`count` 恒为数字(缺省 0),`creator`
+/// 恒为字符串(缺省 '')。
+pub async fn search_playlist_brief(keyword: &str, limit: u32) -> HttpResult<Value> {
+    let list = search_playlists(keyword, limit, 0).await?;
+    let empty: Vec<Value> = Vec::new();
+    let items = list.as_array().unwrap_or(&empty);
+    Ok(Value::Array(items.iter().map(playlist_brief_from_item).collect()))
+}
+
+/// `Number(v) || undefined` 的直译:`0`/`NaN` → `None`,其余保留(负值也保留,
+/// 与 JS `||` 一致)。整数优先输出整数字面量,避免 `123.0` 这类 JS 不会出现的形态。
+fn truthy_number(v: Option<&Value>) -> Option<Value> {
+    let n = v.map(number_of).unwrap_or(0.0);
+    if n.is_nan() || n == 0.0 {
+        return None;
+    }
+    Some(if n.fract() == 0.0 && n.abs() < 9.0e15 {
+        serde_json::json!(n as i64)
+    } else {
+        serde_json::json!(n)
+    })
+}
+
+/// 单条网易云歌单搜索结果 → `NeteasePlaylistBrief`(纯函数,便于对拍)。
+pub fn playlist_brief_from_item(p: &Value) -> Value {
+    // TS:count = p.trackCount ?? 0(TS 未做 Number 转换;实测为数字,
+    // 这里仍按 Number() 归一,避免上游偶发字符串数字时 UI 拼出 "undefined")
+    let count = p.get("trackCount").map(number_of).unwrap_or(0.0);
+    let mut brief = serde_json::json!({
+        "id": p.get("id").cloned().unwrap_or(Value::Null),
+        "name": p.get("name").cloned().unwrap_or(Value::String(String::new())),
+        "count": if count.is_nan() { 0 } else { count as i64 },
+        "creator": p
+            .get("creator")
+            .and_then(|c| c.get("nickname"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    });
+    // TS:coverUrl = p.coverImgUrl(undefined → 丢弃)
+    if let Some(cover) = p.get("coverImgUrl").filter(|v| !v.is_null()) {
+        brief["coverUrl"] = cover.clone();
+    }
+    // TS:playCount = Number(p.playCount ?? 0) || undefined
+    if let Some(play) = truthy_number(p.get("playCount")) {
+        brief["playCount"] = play;
+    }
+    // TS:favCount = Number(p.bookCount ?? p.subscribedCount ?? 0) || undefined
+    if let Some(fav) = truthy_number(p.get("bookCount").or_else(|| p.get("subscribedCount"))) {
+        brief["favCount"] = fav;
+    }
+    brief
+}
+
+/// TS ipc.ts `api:neteaseSearchArtists`(453-474):`searchArtists` 的原始数组
+/// 映射为 `NeteaseArtistBrief[]`。
+/// - `avatar` = `img1v1Url ?? picUrl ?? ''`(注意是空串,不是丢弃)
+/// - `musicCount` = `musicSize`(undefined → 丢弃)
+pub async fn search_artist_briefs(keyword: &str, limit: u32) -> HttpResult<Value> {
+    let list = search_artists(keyword, limit).await?;
+    let empty: Vec<Value> = Vec::new();
+    let items = list.as_array().unwrap_or(&empty);
+    Ok(Value::Array(items.iter().map(artist_brief_from_item).collect()))
+}
+
+/// 单条网易云歌手搜索结果 → `NeteaseArtistBrief`(纯函数,便于对拍)。
+pub fn artist_brief_from_item(a: &Value) -> Value {
+    let avatar = a
+        .get("img1v1Url")
+        .filter(|v| !v.is_null())
+        .or_else(|| a.get("picUrl").filter(|v| !v.is_null()))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut brief = serde_json::json!({
+        "id": a.get("id").cloned().unwrap_or(Value::Null),
+        "name": a.get("name").cloned().unwrap_or(Value::String(String::new())),
+        "avatar": avatar,
+    });
+    if let Some(mc) = a.get("musicSize").filter(|v| !v.is_null()) {
+        brief["musicCount"] = mc.clone();
+    }
+    brief
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    #[test]
+    fn scrobble_payload_keeps_ts_key_order() {
+        let body = scrobble_payload(347230, 30);
+        assert_eq!(
+            body,
+            "{\"logs\":\"[{\\\"action\\\":\\\"play\\\",\\\"json\\\":{"
+                .to_string()
+                + "\\\"download\\\":0,\\\"end\\\":\\\"play\\\",\\\"id\\\":347230,"
+                + "\\\"sourceId\\\":\\\"\\\",\\\"sourceLoad\\\":\\\"\\\",\\\"time\\\":30,"
+                + "\\\"type\\\":\\\"song\\\",\\\"wifi\\\":0,\\\"source\\\":\\\"list\\\""
+                + "}}]\"}"
+        );
+
+        // 外层是 JSON,logs 是「被字符串化的数组」——两层都要能解析
+        let outer: Value = serde_json::from_str(&body).unwrap();
+        let logs = outer.get("logs").and_then(Value::as_str).unwrap();
+        let inner: Value = serde_json::from_str(logs).unwrap();
+        assert_eq!(inner[0]["action"], "play");
+        assert_eq!(inner[0]["json"]["id"], 347230);
+        assert_eq!(inner[0]["json"]["time"], 30);
+        assert_eq!(inner[0]["json"]["type"], "song");
+        // 键序断言只能看原始字节:serde_json 解析成 Value 后会按字母序重排。
+        let src = body.as_str();
+        let order = [
+            "download", "end", "id", "sourceId", "sourceLoad", "time", "type", "wifi", "source",
+        ];
+        let mut cursor = 0;
+        for key in order {
+            let needle = format!("\\\"{key}\\\"");
+            let at = src[cursor..]
+                .find(&needle)
+                .unwrap_or_else(|| panic!("{key} 缺失或顺序错误: {src}"));
+            cursor += at + needle.len();
+        }
     }
 }

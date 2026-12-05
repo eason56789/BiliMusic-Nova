@@ -474,16 +474,29 @@ async fn live_qr_kugou() {
 // ============================ 5. 登录编排水位(不打真实凭据) ============================
 
 #[test]
-fn web_login_variants_report_pending() {
-    // 内嵌登录窗未接入:命令层必须返回 ok:false + 引导扫码的文案,
-    // 而不是 P0 桩的 Err("P0 stub: ...")。commands.rs 的所有 web-login 分支
-    // 都收敛到 `auth::web_login_pending_json()`,这里校验它的返回形状。
-    let pending = auth::WEB_LOGIN_PENDING;
-    assert!(pending.contains("内嵌登录窗待接入"), "文案: {pending}");
-
-    let json = auth::web_login_pending_json();
-    assert_eq!(json.get("ok").and_then(Value::as_bool), Some(false));
-    assert_eq!(json.get("error").and_then(Value::as_str), Some(pending));
+fn web_login_channels_are_implemented() {
+    // 内嵌登录窗已接入(`crate::weblogin`):bili/ne/qq 三条通道都走
+    // WebView2 CookieManager 采集 HttpOnly cookie,不再返回「待接入」占位。
+    //
+    // 这里只能做静态断言(真正的窗口行为要 GUI 环境,见 .w/ 下的 CDP 脚本):
+    // 确认占位常量已从 auth 模块移除,避免有人误以为还是壳子。
+    let src = include_str!("../src/api/auth.rs");
+    assert!(
+        !src.contains("WEB_LOGIN_PENDING"),
+        "auth.rs 不应再有「待接入」占位"
+    );
+    assert!(
+        include_str!("../src/commands.rs").contains("weblogin::bili_login"),
+        "auth:biliWebLogin 必须接到 weblogin"
+    );
+    assert!(
+        include_str!("../src/commands.rs").contains("weblogin::netease_login"),
+        "auth:neWebLogin 必须接到 weblogin"
+    );
+    assert!(
+        include_str!("../src/commands.rs").contains("weblogin::qq_login"),
+        "auth:qqWebLogin 必须接到 weblogin"
+    );
 }
 
 #[test]

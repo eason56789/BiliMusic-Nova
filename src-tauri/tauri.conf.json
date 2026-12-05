@@ -38,6 +38,9 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "resources": {
+      "../resources/disguise/*": "disguise/"
+    },
     "publisher": "BiliMusic",
     "copyright": "Copyright © 2026 BiliMusic",
     "shortDescription": "基于哔哩哔哩与网易云音乐的音乐播放器",

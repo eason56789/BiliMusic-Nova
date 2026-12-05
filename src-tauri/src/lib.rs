@@ -3,17 +3,24 @@
 //! P0 不引入任何插件、托盘、悬浮窗或登录窗;窗口行为只用 tauri.conf.json 的默认配置。
 
 mod commands;
+pub mod disguise;
 pub mod downloads;
 pub mod float;
+pub mod song_detail;
+pub mod weblogin;
 pub mod store;
 pub mod update;
 
 pub mod audio_capture;
 pub mod api;
+pub mod backup;
 pub mod media;
 
 use commands::*;
 use tauri::Manager;
+
+/// 供集成测试调用的图片登记助手(命令本体需要对话框,不可测)。
+pub use commands::pick_image_from;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -203,6 +210,16 @@ pub fn run() {
         .setup(|app| {
             // 注册 B站字幕 hook 给歌词聚合层(避免 lyrics 模块静态依赖 bilibili)
             crate::api::lyrics::install_bili_subtitle_hook(crate::api::bilibili::bili_subtitle_hook);
+            // 网易云风控验证窗需要 AppHandle(API 层拿不到),启动时登记一次
+            crate::weblogin::install_app_handle(app.handle().clone());
+            // QQ 播放记录上报需要登录 cookie:注入 store 读取实现
+            crate::api::qq_search::set_cookie_provider(|| {
+                crate::store::get_library()
+                    .pointer("/qqAuth/cookie")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            });
             // 音频缓存目录(app_data_dir/cache/audio),与 Electron userData 布局一致
             let data_dir = app.path().app_data_dir()?;
             // 曲库持久化初始化(library.json 读写;原 Electron 布局 %APPDATA%/BiliMusic)

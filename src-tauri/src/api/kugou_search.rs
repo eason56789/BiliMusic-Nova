@@ -504,3 +504,144 @@ pub async fn kugou_song_info(hash: &str) -> HttpResult<Value> {
         ))),
     }
 }
+
+// ============ 歌单 / 歌手搜索(TS kugou.ts 139-202) ============
+
+/// 歌单搜索(TS `searchKugouPlaylists`,kugou.ts 139-171):
+/// `mobilecdnbj.kugou.com/api/v3/search/special`(**必须 HTTP**,该域名 HTTPS
+/// 证书主机名不匹配,与 TS 一致)。pagesize = min(50, max(1, pageSize))。
+/// 返回 `SourcePlaylistBrief[]` 形状(serde_json 数组)。
+pub async fn kugou_search_playlists(
+    keyword: &str,
+    page: u32,
+    page_size: u32,
+) -> HttpResult<Value> {
+    let url = format!(
+        "http://mobilecdnbj.kugou.com/api/v3/search/special?keyword={}&page={}&pagesize={}&showtype=1&version=9108",
+        form_urlencode(keyword),
+        page.max(1),
+        page_size.max(1).min(50)
+    );
+    let json = http::http_get_json(&url, &kg_headers()).await?;
+    // TS:list = json?.data?.info ?? []
+    let empty: Vec<Value> = Vec::new();
+    let items = json
+        .pointer("/data/info")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    Ok(Value::Array(
+        items.iter().filter_map(kg_playlist_brief_from_item).collect(),
+    ))
+}
+
+/// 单条酷狗歌单搜索结果 → `SourcePlaylistBrief`(纯函数,便于对拍)。
+/// 缺 `specialid` 返回 `None`(TS 里同样被过滤掉)。
+pub fn kg_playlist_brief_from_item(it: &Value) -> Option<Value> {
+    // TS:id = String(it?.specialid ?? '');空 → 丢弃
+    let id = str_field(it, "specialid");
+    if id.is_empty() {
+        return None;
+    }
+    // TS:fav = Number(it?.collectcount ?? 0)
+    let fav = get(it, "collectcount").map(js_number).unwrap_or(0.0);
+    // TS:name = decodeEntities(String(it?.specialname ?? '').trim()) || `酷狗歌单 ${id}`
+    let name = decode_entities(str_field(it, "specialname").trim());
+    let name = if name.is_empty() {
+        format!("酷狗歌单 {id}")
+    } else {
+        name
+    };
+    // TS:coverUrl = normalizeKugouCover(it?.imgurl) ?? undefined
+    let cover = get(it, "imgurl").and_then(|raw| normalize_kugou_cover(raw, 480));
+    // TS:count = Number(it?.songcount ?? 0)
+    let count = get(it, "songcount").map(js_number).unwrap_or(0.0);
+    // TS:creator = decodeEntities(String(it?.nickname ?? ''))
+    let creator = decode_entities(&str_field(it, "nickname"));
+    let mut brief = json!({
+        "id": id,
+        "name": name,
+        "count": if count.is_nan() { 0 } else { count as i64 },
+        "creator": creator,
+    });
+    if let Some(cover) = cover {
+        brief["coverUrl"] = json!(cover);
+    }
+    // TS:playCount = Number(it?.playcount ?? 0) || undefined
+    let play = get(it, "playcount").map(js_number).unwrap_or(0.0);
+    if !play.is_nan() && play > 0.0 {
+        brief["playCount"] = json!(play as i64);
+    }
+    // TS:favCount = fav > 0 ? fav : undefined
+    if !fav.is_nan() && fav > 0.0 {
+        brief["favCount"] = json!(fav as i64);
+    }
+    Some(brief)
+}
+
+/// 歌手搜索(TS `searchKugouArtists`,kugou.ts 174-202):
+/// `mobilecdnbj.kugou.com/api/v3/search/singer`(**必须 HTTP**;
+/// 该接口返回裸数组或 `data.info`,两种形态都兼容)。
+/// 返回 `SourceArtistBrief[]` 形状(serde_json 数组)。
+pub async fn kugou_search_artists(
+    keyword: &str,
+    page: u32,
+    page_size: u32,
+) -> HttpResult<Value> {
+    let url = format!(
+        "http://mobilecdnbj.kugou.com/api/v3/search/singer?keyword={}&page={}&pagesize={}&showtype=1&version=9108",
+        form_urlencode(keyword),
+        page.max(1),
+        page_size.max(1).min(50)
+    );
+    let json = http::http_get_json(&url, &kg_headers()).await?;
+    // TS:raw = Array.isArray(json) ? json : (json?.data?.info ?? json?.data ?? [])
+    //     再 Array.isArray(raw) 兜底(非数组一律按空)
+    let null_v = Value::Null;
+    let raw = if json.is_array() {
+        &json
+    } else {
+        json.pointer("/data/info")
+            .filter(|v| !v.is_null())
+            .or_else(|| json.get("data").filter(|d| !d.is_null()))
+            .unwrap_or(&null_v)
+    };
+    let empty: Vec<Value> = Vec::new();
+    let items = raw.as_array().unwrap_or(&empty);
+    Ok(Value::Array(
+        items.iter().filter_map(kg_artist_brief_from_item).collect(),
+    ))
+}
+
+/// 单条酷狗歌手搜索结果 → `SourceArtistBrief`(纯函数,便于对拍)。
+/// 缺 `singerid` 返回 `None`(TS 里同样被过滤掉)。
+pub fn kg_artist_brief_from_item(it: &Value) -> Option<Value> {
+    // TS:id = String(it?.singerid ?? '');空 → 丢弃
+    let id = str_field(it, "singerid");
+    if id.is_empty() {
+        return None;
+    }
+    // TS:name = decodeEntities(String(it?.singername ?? '').trim()) || `歌手 ${id}`
+    let name = decode_entities(str_field(it, "singername").trim());
+    let name = if name.is_empty() {
+        format!("歌手 {id}")
+    } else {
+        name
+    };
+    let mut brief = json!({ "id": id, "name": name });
+    // TS:avatar = normalizeKugouCover(it?.imgurl ?? it?.singerimg) ?? undefined
+    let avatar = get(it, "imgurl")
+        .or_else(|| get(it, "singerimg"))
+        .and_then(|raw| normalize_kugou_cover(raw, 480));
+    if let Some(avatar) = avatar {
+        brief["avatar"] = json!(avatar);
+    }
+    // TS:musicCount = Number(it?.songcount ?? it?.musiccount ?? 0) || undefined
+    let music_count = get(it, "songcount")
+        .or_else(|| get(it, "musiccount"))
+        .map(js_number)
+        .unwrap_or(0.0);
+    if !music_count.is_nan() && music_count > 0.0 {
+        brief["musicCount"] = json!(music_count as i64);
+    }
+    Some(brief)
+}

@@ -355,15 +355,9 @@ pub fn kg_logout(platform: &str) -> Value {
     json!(true)
 }
 
-// ============ 内嵌网页登录(P4 待接入) ============
-
-/// 内嵌登录窗未接入时的统一文案(与任务约定一致)。
-pub const WEB_LOGIN_PENDING: &str = "内嵌登录窗待接入(请使用扫码登录)";
-
-/// 内嵌登录窗未接入时的统一返回体(commands 层的 bili/ne/qq web-login 共用)。
-pub fn web_login_pending_json() -> Value {
-    json!({ "ok": false, "error": WEB_LOGIN_PENDING })
-}
+// 内嵌网页登录已接入(见 `crate::weblogin`):bili / netease / qq 三条通道
+// 都通过 WebView2 的 CookieManager 采集 HttpOnly cookie 完成登录,
+// 不再有「待接入」占位返回。
 
 // ============ 启动时凭据恢复 ============
 

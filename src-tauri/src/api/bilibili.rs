@@ -200,7 +200,7 @@ pub async fn search(keyword: &str, page: u32, order: &str) -> HttpResult<Value> 
 
 // ============ 视频信息 / 分P(TS getVideoPages 199-219,cid 查找路径) ============
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct BiliPage {
     pub cid: i64,
     pub page: i64,
@@ -667,7 +667,7 @@ fn comment_aid_cache_cell() -> &'static Mutex<HashMap<String, i64>> {
 
 /// TS getVideoDetail 仅取评论路径所需部分(code != 0 / data 缺失 / 网络失败 → None;
 /// TS 内部 catch 返回 null,这里同样折返回 None 而非 Err)。
-async fn get_video_detail_data(bvid: &str) -> Option<Value> {
+pub async fn get_video_detail_data(bvid: &str) -> Option<Value> {
     let json = get_json(
         &format!("https://api.bilibili.com/x/web-interface/view?bvid={bvid}"),
         None,
@@ -1501,4 +1501,79 @@ pub fn logout_bili() {
             obj.insert("biliProfile".to_string(), Value::Null);
         }
     });
+}
+
+// ============ 观看进度上报(TS bilibili.ts reportWatch 1029-1070) ============
+
+/// 上传播放记录到 B 站观看历史(heartbeat 接口):歌曲实际播放 ≥30s 后由播放器调用。
+/// 需要 SESSDATA + bili_jct(登录 cookie);cid 用 `get_video_pages` / `get_cid_for_page` 取。
+/// 返回 `{ ok, code?, error? }`。
+pub async fn report_watch(bvid: &str, cid: i64, played_sec: i64) -> Value {
+    let cookie = get_cookie();
+    let csrf = cookie
+        .split(';')
+        .filter_map(|part| {
+            let t = part.trim();
+            t.strip_prefix("bili_jct=").map(str::to_string)
+        })
+        .find(|v| !v.is_empty())
+        .unwrap_or_default();
+    if csrf.is_empty() {
+        return json!({ "ok": false, "error": "未登录哔哩哔哩" });
+    }
+    if bvid.is_empty() || cid <= 0 {
+        return json!({ "ok": false, "error": "缺少 bvid/cid" });
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let played = played_sec.max(0);
+    let body = format!(
+        "bvid={}&cid={}&played_time={}&realtime={}&start_time={}&type=3&dt=2&play_type=0&csrf={}",
+        http::form_urlencode(bvid),
+        cid,
+        played,
+        played,
+        (now - played).max(0),
+        http::form_urlencode(&csrf),
+    );
+    let mut extra = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&cookie) {
+        extra.insert(COOKIE, v);
+    }
+    extra.insert(
+        reqwest::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let headers = base_headers(Some(&extra));
+    match http::http_post_text(
+        "https://api.bilibili.com/x/click-interface/web/heartbeat",
+        body.as_bytes(),
+        &headers,
+    )
+    .await
+    {
+        Ok(resp) => match serde_json::from_str::<Value>(&resp.text) {
+            Ok(j) => {
+                let code = j.get("code").and_then(Value::as_i64);
+                if code == Some(0) {
+                    json!({ "ok": true, "code": 0 })
+                } else {
+                    let message = j
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("code {}", code.unwrap_or(-1)));
+                    let mut out = json!({ "ok": false, "error": message });
+                    if let Some(c) = code {
+                        out["code"] = json!(c);
+                    }
+                    out
+                }
+            }
+            Err(_) => json!({ "ok": false, "error": "B站响应解析失败" }),
+        },
+        Err(e) => json!({ "ok": false, "error": e.0 }),
+    }
 }
