@@ -480,19 +480,41 @@ pub async fn personalized() -> HttpResult<Value> {
     )
     .await;
     if let Ok(json) = plain {
-        let non_empty = json
-            .pointer("/result")
-            .and_then(Value::as_array)
-            .map_or(false, |a| !a.is_empty());
-        if non_empty {
-            return Ok(json);
+        let list = json.get("result").and_then(Value::as_array);
+        if list.map_or(false, |a| !a.is_empty()) {
+            // 渲染层要的是映射后的数组(NeteasePlaylistBrief[]),不是接口原始 JSON。
+            // 直接返回原始对象会让 recList.length 为 undefined,主页显示"加载失败"。
+            return Ok(map_personalized(list.unwrap_or(&vec![])));
         }
     }
-    weapi_post(
+    let json = weapi_post(
         "/personalized",
         &format!("{{\"limit\":\"{PERSONALIZED_LIMIT}\"}}"),
     )
-    .await
+    .await?;
+    let list = json.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(map_personalized(&list))
+}
+
+/// 推荐歌单 → `NeteasePlaylistBrief[]`(TS `getPersonalizedPlaylists` 的 map)。
+/// 字段名必须与 TS 一致:`count` 取 `playCount`(原始接口里没有 `count`)。
+fn map_personalized(list: &[Value]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|p| {
+                serde_json::json!({
+                    // ⚠️ 接口把 playCount 当浮点发(如 5130204.0),
+                    // `as_i64()` 对浮点返回 None —— 必须用 number_of 再取整,
+                    // 否则 count 全是 0,UI 显示「0次播放」。
+                    "id": p.get("id").map(number_of).unwrap_or(0.0) as i64,
+                    "name": p.get("name").and_then(Value::as_str).unwrap_or(""),
+                    "coverUrl": p.get("picUrl").and_then(Value::as_str).unwrap_or(""),
+                    "count": p.get("playCount").map(number_of).unwrap_or(0.0).round() as i64,
+                    "creator": p.pointer("/creator/nickname").and_then(Value::as_str).unwrap_or(""),
+                })
+            })
+            .collect(),
+    )
 }
 
 
@@ -1612,5 +1634,40 @@ mod recording_tests {
                 .unwrap_or_else(|| panic!("{key} 缺失或顺序错误: {src}"));
             cursor += at + needle.len();
         }
+    }
+}
+
+#[cfg(test)]
+mod personalized_tests {
+    use super::*;
+
+    #[test]
+    fn maps_personalized_to_brief_shape() {
+        // 接口原始形态:playCount / picUrl / creator.nickname
+        let raw = serde_json::json!([
+            {
+                "id": 3778678,
+                "name": "云音乐热歌榜",
+                "picUrl": "https://p1.music.126.net/x.jpg",
+                "playCount": 12345678.0,
+                "creator": { "nickname": "云音乐官方" }
+            },
+            { "id": 2, "name": "无封面歌单", "playCount": 0.0 }
+        ]);
+        let list = raw.as_array().unwrap();
+        let mapped = map_personalized(list);
+        let arr = mapped.as_array().expect("必须是数组,渲染层按 length 遍历");
+        assert_eq!(arr.len(), 2);
+
+        // 字段名必须是渲染层用的那套
+        assert_eq!(arr[0]["count"], serde_json::json!(12345678));
+        assert_eq!(arr[0]["coverUrl"], serde_json::json!("https://p1.music.126.net/x.jpg"));
+        assert_eq!(arr[0]["creator"], serde_json::json!("云音乐官方"));
+        assert_eq!(arr[0]["name"], serde_json::json!("云音乐热歌榜"));
+
+        // 缺字段时不 panic,给默认值(否则 UI 显示 undefined)
+        assert_eq!(arr[1]["count"], serde_json::json!(0));
+        assert_eq!(arr[1]["coverUrl"], serde_json::json!(""));
+        assert_eq!(arr[1]["creator"], serde_json::json!(""));
     }
 }

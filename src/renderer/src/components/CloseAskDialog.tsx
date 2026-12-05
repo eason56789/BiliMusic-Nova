@@ -104,7 +104,7 @@ export function CloseAskDialog() {
     >
       <DialogSurface>
         <DialogBody>
-          <DialogTitle>关闭 BiliMusic</DialogTitle>
+          <DialogTitle>关闭 BiliMusic Nova</DialogTitle>
           <DialogContent>
             <Text size={300} className={styles.hint}>
               关闭窗口时，音乐要继续播放还是直接退出？

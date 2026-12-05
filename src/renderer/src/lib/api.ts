@@ -299,6 +299,10 @@ const bridge: DesktopApi = {
 
   onDlUpdate: (cb: (record: DownloadRecord) => void) => onEvent<DownloadRecord>('dl:update', cb),
 
+  // 内嵌网页登录的后台结果(窗口是异步的,结果靠事件推回来)
+  onWebLoginResult: (cb) =>
+    onEvent<{ label: string; ok: boolean; message: string }>('auth:webLoginResult', cb),
+
   // 悬浮歌词窗
   floatShow: (show) => tinvoke<boolean>('float_show', [show]),
   /** 悬浮窗接收"鼠标是否在窗口内"(主进程轮询;拖动区收不到 mousemove) */

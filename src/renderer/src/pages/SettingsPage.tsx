@@ -2250,7 +2250,7 @@ export function SettingsPage() {  const styles = useStyles()
         <div className={styles.row}>
           <InfoRegular />
           <Text size={300}>
-            BiliMusic Desktop {version} · 基于哔哩哔哩与网易云音乐的非官方客户端 · MIT License
+            BiliMusic Nova {version} · 基于哔哩哔哩与网易云音乐的非官方客户端 · MIT License
           </Text>
         </div>
         <div className={styles.row}>

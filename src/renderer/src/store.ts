@@ -949,6 +949,22 @@ export const useStore = create<PlayerState>((set, get) => {
     set({ loadProgress: p.stage === 'done' ? null : p })
   })
 
+  // 内嵌网页登录的后台结果:窗口是异步的,登录成功/失败都靠这个事件回传。
+  // 在这里统一处理,避免每个登录弹窗各自订阅一遍。
+  api.onWebLoginResult((r) => {
+    if (r.ok) {
+      void get().refreshLibrary()
+      const who = r.label.startsWith('bili')
+        ? 'B站'
+        : r.label.startsWith('netease')
+          ? '网易云音乐'
+          : 'QQ音乐'
+      toast('登录成功', `${who}已登录`)
+    } else if (r.message && r.message !== '已取消登录') {
+      toast('登录未完成', r.message)
+    }
+  })
+
   // 启动自动检查更新命中(主进程推送)→ 弹更新窗
   api.onUpdateAvailable((info) => {
     // 用户在设置里已忽略该版本则不再弹

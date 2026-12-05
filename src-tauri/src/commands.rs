@@ -999,10 +999,12 @@ pub fn apply_window_effect(_win: &tauri::WebviewWindow, _effect: &str) {}
 #[tauri::command]
 pub fn app_version(args: serde_json::Value) -> Result<serde_json::Value, String> {
     let _ = args;
+    // 版本取编译期环境变量(由 Cargo.toml 的 package.version 注入),
+    // 不再写死字符串——否则改 tauri.conf.json/Cargo.toml 后界面版本号仍是旧的。
     Ok(serde_json::json!({
-        "version": "2.0.0-alpha.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "electron": "tauri",
-        "platform": "windows"
+        "platform": std::env::consts::OS
     }))
 }
 

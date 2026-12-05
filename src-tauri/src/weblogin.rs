@@ -244,17 +244,37 @@ pub fn run_login_window<F>(
 where
     F: FnMut(&[CookieEntry]) -> Option<String> + Send + 'static,
 {
-    // 整个过程(开窗 + 轮询 + 回填)放到独立阻塞线程:轮询里有 sleep,
-    // 且 detect 内部可能 block_on 异步回填 —— 在 tokio worker 上 block_on 会 panic。
+    // ⚠️ 这里**绝不能**阻塞等待。
+    //
+    // Tauri 的 IPC 走自定义协议,处理函数运行在 WebView2 的 HTTP 线程上;
+    // 而 `WebviewWindowBuilder::build()` 需要主线程跑事件循环。若在此处
+    // join 等待子线程,两条线程互等 —— 窗口永远弹不出来(实测:点了没反应)。
+    //
+    // 正确形态:命令立刻返回「已打开登录窗口」,窗口与轮询全在后台线程进行,
+    // 登录成功/失败通过 `event` 推给渲染层。
+    if app.get_webview_window(spec.label).is_some() {
+        return busy_msg();
+    }
+
     let app = app.clone();
-    let handle = std::thread::Builder::new()
-        .name(format!("login-{}", spec.label))
-        .spawn(move || run_login_window_inner(&app, spec, detect));
-    match handle {
-        Ok(h) => match h.join() {
-            Ok(v) => v,
-            Err(_) => error_msg("登录流程异常退出"),
-        },
+    let label = spec.label;
+    let spawned = std::thread::Builder::new()
+        .name(format!("login-{label}"))
+        .spawn(move || {
+            let result = run_login_window_inner(&app, spec, detect);
+            // 后台结果推给所有窗口:渲染层按事件刷新并提示
+            use tauri::Emitter;
+            let _ = app.emit(
+                "auth:webLoginResult",
+                json!({
+                    "label": label,
+                    "ok": result.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                    "message": result.get("message").and_then(Value::as_str).unwrap_or(""),
+                }),
+            );
+        });
+    match spawned {
+        Ok(_) => ok_msg("已打开登录窗口,请在窗口中完成登录"),
         Err(e) => error_msg(format!("启动登录线程失败: {e}")),
     }
 }

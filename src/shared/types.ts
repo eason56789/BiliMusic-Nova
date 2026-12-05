@@ -1067,6 +1067,13 @@ export interface DesktopApi {
   windowCloseDecide(action: 'tray' | 'quit' | 'cancel'): Promise<void>
   /** 主进程推送事件 */
   onDlUpdate(cb: (record: DownloadRecord) => void): () => void
+  /**
+   * 内嵌网页登录的后台结果(主进程推送)。
+   *
+   * 登录窗是异步的:调用 web 登录命令只负责"把窗口打开",命令立即返回;
+   * 用户真正完成登录(或被关窗)后由主进程推这个事件,渲染层据此刷新并提示。
+   */
+  onWebLoginResult(cb: (r: { label: string; ok: boolean; message: string }) => void): () => void
   // 悬浮歌词窗
   /** 创建/销毁悬浮歌词窗 */
   floatShow(show: boolean): Promise<boolean>

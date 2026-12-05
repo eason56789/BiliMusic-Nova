@@ -208,7 +208,7 @@ export function BiliLoginDialog({ open, onClose }: { open: boolean; onClose: () 
                 </Button>
                 <Text size={300} style={{ color: tokens.colorNeutralForeground3 }}>
                   在官方登录页中可用密码、短信验证码、扫码等任意方式登录,
-                  需要滑块验证时也能正常完成,登录成功后自动回到 BiliMusic。
+                  需要滑块验证时也能正常完成,登录成功后自动回到 BiliMusic Nova。
                 </Text>
               </div>
             )}

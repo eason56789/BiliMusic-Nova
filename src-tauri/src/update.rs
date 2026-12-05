@@ -9,7 +9,11 @@ use serde_json::{json, Value};
 
 const OWNER: &str = "eason56789";
 const REPO: &str = "Bilimusic-Desktop";
-const CURRENT: &str = "2.0.0-alpha.0";
+/// 当前版本(编译期取自 Cargo.toml,不写死)。
+///
+/// 写死的话每次发版都会忘记改:更新检查会拿旧版本号去比,已经是最新的用户
+/// 仍会被提示"发现新版本"。
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// 语义化版本比较:a>b 返回 1,a<b 返回 -1,相等 0(忽略 v 前缀与非数字后缀)。
 pub fn compare_versions(a: &str, b: &str) -> i32 {

@@ -139,7 +139,7 @@ export function toFoliaLines(lines: LyricLine[], fallbackDurMs = 6000): FoliaLin
 export function toFoliaTheme(settings: Settings | undefined, isDark: boolean): FoliaTheme {
   const accent = settings?.accent || '#7aa2ff'
   return {
-    name: isDark ? 'BiliMusic Dark' : 'BiliMusic Light',
+    name: isDark ? 'BiliMusic Nova Dark' : 'BiliMusic Nova Light',
     backgroundColor: isDark ? '#0b0b0e' : '#f5f5f4',
     primaryColor: isDark ? '#f2f2f0' : '#141414',
     accentColor: accent,

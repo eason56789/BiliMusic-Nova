@@ -334,7 +334,7 @@ function Shell({ className }: { className?: string }) {
       {/* 标题栏(拖动区,右侧留出原生窗口按钮);Tauri 用 data-tauri-drag-region 替代 -webkit-app-region */}
       <div className={`${styles.titlebar} titlebar-drag`} data-tauri-drag-region>
         <Text size={300} weight="semibold" style={{ color: tokens.colorNeutralForeground2 }}>
-          BiliMusic
+          BiliMusic Nova
         </Text>
         <div style={{ flex: 1 }} />
         <div style={{ width: '140px' }} />
@@ -343,11 +343,11 @@ function Shell({ className }: { className?: string }) {
       <div className={styles.body}>
         <nav className={styles.sidebar}>
           <div className={`${styles.brand} bm-brand-in`}>
-            <img src={brandIconUrl} alt="BiliMusic" className={styles.brandIcon} />
+            <img src={brandIconUrl} alt="BiliMusic Nova" className={styles.brandIcon} />
             <div style={{ display: 'flex', flexDirection: 'column' }}>
               <Text weight="semibold">BiliMusic</Text>
               <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                Desktop
+                Nova
               </Text>
             </div>
           </div>

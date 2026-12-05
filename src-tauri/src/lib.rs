@@ -6,6 +6,7 @@ mod commands;
 pub mod disguise;
 pub mod downloads;
 pub mod float;
+pub mod migrate;
 pub mod song_detail;
 pub mod weblogin;
 pub mod store;
@@ -220,9 +221,13 @@ pub fn run() {
                     .unwrap_or("")
                     .to_string()
             });
-            // 音频缓存目录(app_data_dir/cache/audio),与 Electron userData 布局一致
+            // 应用数据目录(由 tauri.conf.json 的 identifier 决定:
+            // 现在是 %APPDATA%/BiliMusicNova;更名前是 %APPDATA%/BiliMusic)。
             let data_dir = app.path().app_data_dir()?;
-            // 曲库持久化初始化(library.json 读写;原 Electron 布局 %APPDATA%/BiliMusic)
+            // 更名后旧目录数据仍在原处 —— 首次启动时搬过来(只搬一次,不覆盖)。
+            // 必须在 store::init 之前,否则会以空曲库初始化再被覆盖。
+            migrate::migrate_and_log(&data_dir);
+            // 曲库持久化初始化(library.json 读写)
             store::init(data_dir.clone())?;
             media::cache::init(data_dir)?;
             // 登录态恢复(必须在 store 初始化之后):
@@ -307,7 +312,7 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".into()))?;
     TrayIconBuilder::with_id("main-tray")
         .icon(icon)
-        .tooltip("BiliMusic 正在后台运行")
+        .tooltip("BiliMusic Nova 正在后台运行")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

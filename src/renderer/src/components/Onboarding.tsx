@@ -210,16 +210,16 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           {step === 0 && (
             <>
               <div className={styles.logoRow}>
-                <img src={brandIconUrl} alt="BiliMusic" className={styles.logo} />
+                <img src={brandIconUrl} alt="BiliMusic Nova" className={styles.logo} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <Title1 style={{ color: '#fff' }}>BiliMusic</Title1>
+                  <Title1 style={{ color: '#fff' }}>BiliMusic Nova</Title1>
                   <Text size={400} style={{ color: 'rgba(255,255,255,0.7)' }}>
                     新一代音乐播放器 · 桌面版
                   </Text>
                 </div>
               </div>
               <Text style={{ color: 'rgba(255,255,255,0.85)', lineHeight: 1.7 }}>
-                BiliMusic 是第三方音乐客户端,支持哔哩哔哩与网易云音乐双平台音源搜索与播放,
+                BiliMusic Nova 是第三方音乐客户端,支持哔哩哔哩与网易云音乐双平台音源搜索与播放,
                 提供 AI 字幕歌词、歌单导入、下载与均衡器等功能。
               </Text>
               <div className={styles.featureGrid}>
@@ -438,7 +438,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               onClick={next}
               size="large"
             >
-              {step === 0 ? '同意并继续' : step === 3 ? '开始使用 BiliMusic' : '下一步'}
+              {step === 0 ? '同意并继续' : step === 3 ? '开始使用 BiliMusic Nova' : '下一步'}
             </Button>
           </div>
         </div>
