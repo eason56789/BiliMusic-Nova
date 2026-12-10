@@ -1,7 +1,7 @@
 {
   "name": "bilimusic-nova",
   "productName": "BiliMusic Nova",
-  "version": "2.0.0-alpha.2",
+  "version": "2.0.0-alpha.3",
   "description": "BiliMusic Nova — Rust/Tauri 架构的五平台音乐播放器(B站/网易云/QQ/酷狗/汽水)",
   "author": "BiliMusic",
   "license": "MIT",

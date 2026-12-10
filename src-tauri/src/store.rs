@@ -285,7 +285,25 @@ fn push_front_unique(arr: &mut Vec<Value>, value: Value, cap: usize) {
     }
 }
 
-/// 最近播放(去重前置,上限 200)。
+/// 把一次播放插入最近播放数组:同名去重、最新置顶、**不截断**。
+///
+/// 纯函数(不碰全局 store),便于对拍/回归测试。
+fn push_recent(recent: &mut Vec<Value>, song: &Value, played_at: i64) {
+    let id = song.get("id").and_then(Value::as_str);
+    recent.retain(|r| {
+        r.get("song")
+            .and_then(|x| x.get("id"))
+            .and_then(Value::as_str)
+            != id
+    });
+    recent.insert(0, json!({ "song": song, "playedAt": played_at }));
+}
+
+/// 最近播放(去重前置,**不设条数上限**)。
+///
+/// 原先这里(以及 Electron 原版的 `store.ts`)会 `.slice(0, 200)`,
+/// 导致「最近播放」永远只显示 200 首。用户反馈后去掉上限:历史记录按时间
+/// 一直累积,由用户自己通过「清空最近播放」管理。
 pub fn add_recent(song: &Value) {
     let Some(id) = song.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return;
@@ -298,17 +316,7 @@ pub fn add_recent(song: &Value) {
         // 形状必须是 { song, playedAt }(shared/types.ts RecentPlay),
         // 渲染层按 r.song 取数据;存裸 id 会让列表出现 undefined 并整页崩溃
         if let Some(Value::Array(recent)) = s.get_mut("recentPlays") {
-            recent.retain(|r| {
-                r.get("song")
-                    .and_then(|x| x.get("id"))
-                    .and_then(Value::as_str)
-                    != Some(id.as_str())
-            });
-            let entry = json!({ "song": song, "playedAt": now_ms() });
-            recent.insert(0, entry);
-            if recent.len() > 200 {
-                recent.truncate(200);
-            }
+            push_recent(recent, &song, now_ms());
         }
     });
 }
@@ -577,4 +585,49 @@ pub fn set_lyric_offset(song_id: &str, ms: Option<i64>) {
             }
         }
     });
+}
+
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[test]
+    fn recent_plays_are_unbounded() {
+        // 回归:最近播放曾被截断到 200 条,导致用户只能看到 200 首。
+        // 现在写入 250 首必须完整保留 250 条。
+        let mut recent: Vec<Value> = Vec::new();
+        for i in 0..250 {
+            let song = json!({ "id": format!("song-{i}"), "title": format!("t{i}") });
+            push_recent(&mut recent, &song, i as i64);
+        }
+        assert_eq!(recent.len(), 250, "最近播放不应有 200 条上限");
+        // 最新播的在最前
+        assert_eq!(recent[0]["song"]["id"], json!("song-249"));
+        assert_eq!(recent[249]["song"]["id"], json!("song-0"));
+    }
+
+    #[test]
+    fn recent_plays_dedupe_keeps_newest_position() {
+        let mut recent: Vec<Value> = Vec::new();
+        push_recent(&mut recent, &json!({ "id": "a" }), 1);
+        push_recent(&mut recent, &json!({ "id": "b" }), 2);
+        // 重播 a:条数不增,a 被移到最前并更新时间
+        push_recent(&mut recent, &json!({ "id": "a", "title": "A2" }), 3);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0]["song"]["id"], json!("a"));
+        assert_eq!(recent[0]["song"]["title"], json!("A2"));
+        assert_eq!(recent[0]["playedAt"], json!(3));
+        assert_eq!(recent[1]["song"]["id"], json!("b"));
+    }
+
+    #[test]
+    fn recent_entry_shape_matches_contract() {
+        // 渲染层按 r.song 取数据,存裸 id 会让整页崩溃
+        let mut recent: Vec<Value> = Vec::new();
+        push_recent(&mut recent, &json!({ "id": "x", "title": "歌" }), 123);
+        assert_eq!(recent.len(), 1);
+        assert!(recent[0].get("song").is_some(), "必须有 song 字段");
+        assert_eq!(recent[0]["playedAt"], json!(123));
+    }
 }
